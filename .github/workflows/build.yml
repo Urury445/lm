@@ -1,0 +1,51 @@
+name: build
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: current
+      - run: unzip -q lumenutils.zip
+      - name: Mod Menu version
+        working-directory: lumen
+        run: |
+          V=$(curl -sG 'https://api.modrinth.com/v2/project/modmenu/version' --data-urlencode 'loaders=["fabric"]' --data-urlencode 'game_versions=["26.3"]' | jq -r '.[0].version_number')
+          echo "Mod Menu: $V"
+          sed -i "s/CHANGE_ME/$V/" gradle.properties
+      - name: Build
+        working-directory: lumen
+        shell: bash
+        run: |
+          set +e
+          gradle build --console=plain > build.log 2>&1
+          CODE=$?
+          if [ $CODE -ne 0 ]; then
+            JAR=""
+            for f in $(find ~/.gradle .gradle -name '*.jar' 2>/dev/null | grep -iE 'minecraft' | grep -viE 'sources|loader|asm'); do
+              if unzip -l "$f" 2>/dev/null | grep -q 'net/minecraft/client/Minecraft.class'; then JAR="$f"; break; fi
+            done
+            echo "=== API ==="
+            if [ -n "$JAR" ]; then
+              javap -cp "$JAR" -public net.minecraft.client.Minecraft | grep -iE 'screen|gameMode|player ' | head -20
+              javap -cp "$JAR" -public net.minecraft.world.entity.LivingEntity | grep -iE ' swing' | head
+              javap -cp "$JAR" -public net.minecraft.client.player.LocalPlayer | grep -iE 'attackStrength|hasLineOfSight' | head
+              javap -cp "$JAR" -public net.minecraft.client.KeyMapping | grep -iE 'KeyMapping\(|Category' | head
+            else
+              echo "jar not found"
+              tail -40 build.log
+            fi
+            echo "=== ERRORS ==="
+            grep -E "error:|symbol:|location:|required:|found:" build.log | sed 's|.*/dev/lumen/||' | head -60
+          fi
+          exit $CODE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lumenutils
+          path: lumen/build/libs/*.jar
